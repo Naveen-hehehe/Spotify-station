@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CYD Remote - Pair</title>
+<style>
+  :root { --paper:#f6f1e6; --ink:#121212; --yellow:#ffd440; --lime:#c6f05c; --pink:#ff78a6; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:24px;
+         font:16px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color:var(--ink);
+         background: var(--paper);
+         background-image: linear-gradient(#ebe4d4 1px, transparent 1px), linear-gradient(90deg, #ebe4d4 1px, transparent 1px);
+         background-size: 20px 20px; }
+  .card { width:100%; max-width:420px; background:#fffdf8; border:3px solid var(--ink); border-radius:10px;
+          box-shadow:6px 6px 0 var(--ink); padding:22px; }
+  .tag { display:inline-block; font-weight:800; font-size:12px; letter-spacing:.06em; padding:3px 10px;
+         border:2px solid var(--ink); border-radius:6px; box-shadow:2px 2px 0 var(--ink); background:var(--yellow); }
+  h1 { font-size:28px; line-height:1.1; margin:14px 0 8px; text-transform:uppercase; }
+  .ok { background:var(--lime); } .err { background:var(--pink); }
+  code { display:block; word-break:break-all; background:var(--paper); border:2px solid var(--ink);
+         border-radius:6px; padding:8px; margin:10px 0; font-size:13px; }
+  a.btn, button { display:inline-block; margin-top:10px; font-weight:800; text-decoration:none; color:var(--ink);
+         background:var(--yellow); border:3px solid var(--ink); border-radius:8px; box-shadow:4px 4px 0 var(--ink);
+         padding:10px 16px; font-size:15px; cursor:pointer; }
+  a.btn:active, button:active { transform:translate(3px,3px); box-shadow:1px 1px 0 var(--ink); }
+  small { color:#5e5a54; }
+</style>
+</head>
+<body>
+<main class="card" id="app">Loading...</main>
+<script>
+  // Must match kScopes in src/spotify.cpp
+  const SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing " +
+                 "user-library-read user-library-modify playlist-read-private playlist-read-collaborative";
+  // Must match NTFY_SERVER in include/config.h
+  const NTFY = "https://ntfy.sh";
+
+  const here = location.origin + location.pathname;  // this page = the Spotify Redirect URI
+  const q = new URLSearchParams(location.search);
+  const app = document.getElementById("app");
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const show = (tag, cls, title, body) =>
+    app.innerHTML = `<span class="tag ${cls}">${tag}</span><h1>${title}</h1>${body}`;
+
+  async function relay(topic, message) {
+    // Simple POST (text body). If the browser blocks reading the reply, the message is still sent.
+    try {
+      const r = await fetch(`${NTFY}/${topic}`, { method: "POST", body: message });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+    } catch (e) {
+      await fetch(`${NTFY}/${topic}`, { method: "POST", body: message, mode: "no-cors" });
+    }
+  }
+
+  if (q.get("c") && q.get("p") && q.get("t")) {
+    // Step 1: came from the QR code on the remote -> go to Spotify's login
+    const auth = new URL("https://accounts.spotify.com/authorize");
+    auth.search = new URLSearchParams({
+      response_type: "code", client_id: q.get("c"), redirect_uri: here,
+      code_challenge_method: "S256", code_challenge: q.get("p"),
+      scope: SCOPES, state: q.get("t"), show_dialog: "true"
+    }).toString();
+    show("STEP 1 / 2", "", "Opening Spotify...",
+         `<p>Log in and tap <b>Agree</b>.</p><a class="btn" href="${esc(auth)}">Continue to Spotify</a>`);
+    location.replace(auth.toString());
+
+  } else if (q.get("state") && (q.get("code") || q.get("error"))) {
+    // Step 2: Spotify sent us back -> hand the one-time code to the remote
+    const topic = q.get("state");
+    history.replaceState(null, "", here);  // keep the code out of the address bar / history
+    if (!/^cydpair-[0-9a-f]{16}$/.test(topic)) {
+      show("OOPS", "err", "Unknown pairing", "<p>Scan the QR code on the remote again.</p>");
+    } else {
+      const msg = q.get("code") || ("error:" + q.get("error"));
+      show("STEP 2 / 2", "", "Sending to your remote...", "<p>One moment.</p>");
+      relay(topic, msg).then(() => {
+        if (q.get("code"))
+          show("PAIRED", "ok", "All set!", "<p>Your remote will start in a few seconds. You can close this page.</p>" +
+               "<small>Nothing is stored here. The code only works together with a secret that never leaves the remote.</small>");
+        else
+          show("CANCELLED", "err", "Not connected", `<p>Spotify said: <b>${esc(q.get("error"))}</b>. Scan the QR code again to retry.</p>`);
+      }).catch(() => {
+        show("OOPS", "err", "Couldn't reach the remote",
+             `<p>Check your phone's internet connection and try again.</p><button onclick="location.reload()">Try again</button>`);
+      });
+    }
+
+  } else {
+    // Opened directly: setup help
+    show("CYD REMOTE", "", "Pairing page",
+         `<p>This page links your CYD Spotify remote to your account from <b>any network</b>.</p>
+          <p>In your Spotify app's settings (developer.spotify.com/dashboard), add this exact Redirect URI:</p>
+          <code>${esc(here)}</code>
+          <p>Then put the same URL in <b>PAIR_PAGE_URL</b> in <b>include/config.h</b> and flash the remote.
+          It will show a QR code; scan it with your phone.</p>`);
+  }
+</script>
+</body>
+</html>
